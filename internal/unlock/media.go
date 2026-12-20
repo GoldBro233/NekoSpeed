@@ -38,7 +38,6 @@ var (
 	youtubeURLRe = regexp.MustCompile(`[?&]gl=([A-Z]{2})`)
 	netflixLocRe = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Z]{2})"`)
 	tiktokRegRe  = regexp.MustCompile(`"region"\s*:\s*"([a-zA-Z]{2})"`)
-	daznRegionRe = regexp.MustCompile(`"(?i:geoLocatedCountry|country|region)[A-Za-z]*"\s*:\s*"([A-Z]{2})"`)
 	steamCurrRe  = regexp.MustCompile(`itemprop="priceCurrency"\s+content="([A-Z]{3})"`)
 	bahamutGeoRe = regexp.MustCompile(`data-geo="([^"]+)"`)
 )
@@ -168,7 +167,8 @@ func checkTikTok(ctx context.Context, d model.Dialer) model.UnlockResult {
 	return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("视频页无 region(%db)", len(r.Body))}
 }
 
-// checkDazn 通过启动接口返回的地区字段判断可访问地区。
+// checkDazn 解析启动接口的 Region 对象：isAllowed 为是否可用，
+// GeolocatedCountry 为小写国家码（如 "us"），统一转大写。
 func checkDazn(ctx context.Context, d model.Dialer) model.UnlockResult {
 	payload := strings.NewReader(`{"LandingPageKey":"generic","Languages":"en","Platform":"web","Version":"2"}`)
 	r, err := doRequest(ctx, newClient(d, true), "POST", daznStartupURL, payload,
@@ -177,16 +177,25 @@ func checkDazn(ctx context.Context, d model.Dialer) model.UnlockResult {
 		return reqFailed("dazn")
 	}
 	if r.StatusCode != 200 {
-		return model.UnlockResult{Status: model.StatusFailed}
+		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d", r.StatusCode)}
 	}
-	body := string(r.Body)
-	if strings.Contains(body, `"isAllowed":false`) || strings.Contains(body, `"IsAllowed":false`) {
-		return model.UnlockResult{Status: model.StatusFailed}
+	var resp struct {
+		Region struct {
+			IsAllowed         *bool  `json:"isAllowed"`
+			GeolocatedCountry string `json:"GeolocatedCountry"`
+		} `json:"Region"`
 	}
-	if m := daznRegionRe.FindStringSubmatch(body); m != nil {
-		return model.UnlockResult{Status: model.StatusUnlock, Region: m[1]}
+	if err := json.Unmarshal(r.Body, &resp); err != nil {
+		return model.UnlockResult{Status: model.StatusFailed, Info: "响应非 JSON"}
 	}
-	return model.UnlockResult{Status: model.StatusUnlock}
+	region := strings.ToUpper(resp.Region.GeolocatedCountry)
+	switch {
+	case resp.Region.IsAllowed == nil:
+		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "响应无 isAllowed"}
+	case !*resp.Region.IsAllowed:
+		return model.UnlockResult{Status: model.StatusFailed, Region: region}
+	}
+	return model.UnlockResult{Status: model.StatusUnlock, Region: region}
 }
 
 // checkAbema 通过 IP 检查接口取 isoCountryCode；仅日本解锁。

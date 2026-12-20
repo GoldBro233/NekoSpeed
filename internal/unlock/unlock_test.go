@@ -71,6 +71,32 @@ func TestCheckAbema(t *testing.T) {
 	}
 }
 
+func TestCheckDazn(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantStatus model.UnlockStatus
+		wantRegion string
+	}{
+		{"允许且国家码转大写", `{"Region":{"isAllowed":true,"GeolocatedCountry":"us","Country":"us"}}`, model.StatusUnlock, "US"},
+		{"不允许仍保留地区", `{"Region":{"isAllowed":false,"GeolocatedCountry":"hk"}}`, model.StatusFailed, "HK"},
+		{"缺少 isAllowed", `{"Region":{"GeolocatedCountry":"jp"}}`, model.StatusFailed, "JP"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			override(t, &daznStartupURL, srv.URL)
+			got := checkDazn(context.Background(), directDialer)
+			if got.Status != tc.wantStatus || got.Region != tc.wantRegion {
+				t.Fatalf("got %q/%q, want %q/%q", got.Status, got.Region, tc.wantStatus, tc.wantRegion)
+			}
+		})
+	}
+}
+
 func TestCheckClaude(t *testing.T) {
 	tests := []struct {
 		name       string
