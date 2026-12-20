@@ -7,10 +7,12 @@ package geo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,17 @@ var (
 )
 
 const ipAPIFields = "status,countryCode,regionName,city,query,as,org,isp"
+
+// lookupRetryDelay 在线查询失败后重试前的等待；ip-api 限流时改用其 X-Ttl。
+var lookupRetryDelay = 2 * time.Second
+
+// maxRateLimitWait ip-api 限流时最多等待的时长（其窗口为 60 秒）。
+const maxRateLimitWait = 60 * time.Second
+
+// rateLimitError ip-api 返回 429，wait 为距离额度重置的时间。
+type rateLimitError struct{ wait time.Duration }
+
+func (e *rateLimitError) Error() string { return fmt.Sprintf("ip-api 限流，%s 后重置", e.wait) }
 
 // Resolver 封装 GeoIP 查询后端，带 IP 级缓存与并发去重。
 type Resolver struct {
@@ -71,7 +84,8 @@ func (r *Resolver) Close() error {
 
 // Lookup 查询 ip 的归属信息。Stack 按 IP 是 v4/v6 填 "4"/"6"。
 // d 非 nil 时经代理发起 API 请求（仅在线模式；mmdb 模式查本地库，忽略 d）。
-// 查询失败返回仅含 IP/Stack 的降级结果，同一 IP 的结果会被缓存去重。
+// 查询失败返回仅含 IP/Stack 的降级结果且不缓存，后续同一 IP 会重新查询；
+// 成功结果按 IP 缓存去重。
 func (r *Resolver) Lookup(ctx context.Context, ip string, d model.Dialer) model.GeoInfo {
 	if ip == "" {
 		return model.GeoInfo{}
@@ -94,10 +108,12 @@ func (r *Resolver) Lookup(ctx context.Context, ip string, d model.Dialer) model.
 	r.inflight[ip] = c
 	r.mu.Unlock()
 
-	g := r.doLookup(ctx, ip, d)
+	g, ok := r.doLookup(ctx, ip, d)
 
 	r.mu.Lock()
-	r.cache[ip] = g
+	if ok {
+		r.cache[ip] = g
+	}
 	delete(r.inflight, ip)
 	c.info = g
 	r.mu.Unlock()
@@ -105,14 +121,29 @@ func (r *Resolver) Lookup(ctx context.Context, ip string, d model.Dialer) model.
 	return g
 }
 
-func (r *Resolver) doLookup(ctx context.Context, ip string, d model.Dialer) model.GeoInfo {
+// doLookup 查询一次归属；ok=false 表示在线查询失败（结果为降级值，不应缓存）。
+// 在线查询失败会重试一次，偶发超时或限流不至于让整轮测试丢失该 IP 的归属。
+func (r *Resolver) doLookup(ctx context.Context, ip string, d model.Dialer) (model.GeoInfo, bool) {
 	if r.mmdb != nil {
-		return r.lookupMMDB(ip)
+		return r.lookupMMDB(ip), true
 	}
-	if g, err := r.lookupIPAPI(ctx, ip, d); err == nil {
-		return g
+	g, err := r.lookupIPAPI(ctx, ip, d)
+	if err != nil {
+		wait := lookupRetryDelay
+		var rl *rateLimitError
+		if errors.As(err, &rl) {
+			wait = min(rl.wait, maxRateLimitWait)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+			g, err = r.lookupIPAPI(ctx, ip, d)
+		}
 	}
-	return model.GeoInfo{IP: ip, Stack: stackOf(ip)}
+	if err != nil {
+		return model.GeoInfo{IP: ip, Stack: stackOf(ip)}, false
+	}
+	return g, true
 }
 
 // lookupMMDB 查本地库。City 库通常没有 ASN/Org 字段，查不到时留空。
@@ -212,11 +243,12 @@ func (r *Resolver) finishOutbound(g model.GeoInfo) *model.GeoInfo {
 	return &out
 }
 
-// putCache 写入缓存；已存在时返回缓存中的副本，保证同一 IP 只有一份归属数据。
+// putCache 写入缓存；已有带国家信息的条目时返回缓存副本，保证同一 IP 只有一份归属数据。
+// 缓存中只有 IP 的条目（如 mmdb 查不到）会被更完整的新结果覆盖。
 func (r *Resolver) putCache(g model.GeoInfo) model.GeoInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c, ok := r.cache[g.IP]; ok {
+	if c, ok := r.cache[g.IP]; ok && (c.Country != "" || g.Country == "") {
 		return c
 	}
 	r.cache[g.IP] = g
@@ -284,6 +316,10 @@ func (r *Resolver) lookupIPAPI(ctx context.Context, ip string, d model.Dialer) (
 		return model.GeoInfo{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		ttl, _ := strconv.Atoi(resp.Header.Get("X-Ttl"))
+		return model.GeoInfo{}, &rateLimitError{wait: time.Duration(ttl+1) * time.Second}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return model.GeoInfo{}, err
