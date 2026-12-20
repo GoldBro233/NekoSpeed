@@ -62,7 +62,8 @@ type LatencyResult struct {
 // SpeedResult 下行测速结果（字节/秒）。
 type SpeedResult struct {
 	PerSecond []float64 `json:"perSecond"` // 每秒吞吐
-	Avg       float64   `json:"avg"`       // 平均速度
+	Avg       float64   `json:"avg"`       // 平均速度（不含前 WarmupSec 秒起步阶段）
+	WarmupSec int       `json:"warmupSec"` // 计算 Avg 时跳过的起步秒数
 	Max       float64   `json:"max"`       // 最高（单秒峰值）速度
 	Threads   int       `json:"threads"`
 }

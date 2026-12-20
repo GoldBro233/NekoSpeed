@@ -17,6 +17,9 @@ var defaultSpeedURLs = []string{
 	"https://speed.cloudflare.com/__down?bytes=104857600",
 }
 
+// speedWarmupSec 平均速度不计入的起步秒数（TCP 慢启动、代理握手期间速度偏低）。
+const speedWarmupSec = 2
+
 // Speed 多线程 HTTP GET 下载测速：threads 个 goroutine 循环下载同一 URL，
 // 共享原子字节计数器；主 goroutine 每秒采样一次写入 PerSecond（共 durationSec 个）。
 // 单线程连接失败自动换 URL/重连，不拖垮整个测试。
@@ -74,14 +77,25 @@ loop:
 	stopDownload()
 	wg.Wait()
 
-	if n := len(res.PerSecond); n > 0 {
-		sum := 0.0
-		for _, v := range res.PerSecond {
-			sum += v
-		}
-		res.Avg = sum / float64(n)
-	}
+	res.Avg, res.WarmupSec = steadyAvg(res.PerSecond)
 	return res
+}
+
+// steadyAvg 返回去掉起步阶段后的平均速度与实际跳过的秒数。
+// 样本不足 2*speedWarmupSec+1 秒时不跳过，避免短时测速只剩一两个样本。
+func steadyAvg(samples []float64) (avg float64, skipped int) {
+	if len(samples) > 2*speedWarmupSec {
+		skipped = speedWarmupSec
+	}
+	steady := samples[skipped:]
+	if len(steady) == 0 {
+		return 0, 0
+	}
+	sum := 0.0
+	for _, v := range steady {
+		sum += v
+	}
+	return sum / float64(len(steady)), skipped
 }
 
 // downloadLoop 单个工作线程：循环下载直到 ctx 取消；失败换下一个 URL 重连。
