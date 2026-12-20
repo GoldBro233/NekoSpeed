@@ -55,7 +55,7 @@ func randHex16() string {
 func checkYouTube(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), youtubeURL)
 	if err != nil {
-		return reqFailed("youtube")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed}
@@ -79,11 +79,11 @@ func checkNetflix(ctx context.Context, d model.Dialer) model.UnlockResult {
 	c := newClient(d, true)
 	nonOriginal, err := doGet(ctx, c, netflixNonOriginalID)
 	if err != nil {
-		return reqFailed("netflix")
+		return reqFailed(err)
 	}
 	original, err := doGet(ctx, c, netflixOriginalID)
 	if err != nil {
-		return reqFailed("netflix")
+		return reqFailed(err)
 	}
 	nonAvail := bytes.Contains(nonOriginal.Body, []byte("Oh no!"))
 	origAvail := bytes.Contains(original.Body, []byte("Oh no!"))
@@ -104,7 +104,7 @@ func checkNetflix(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkDisneyPlus(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, false), disneyPlusURL)
 	if err != nil {
-		return reqFailed("disney_plus")
+		return reqFailed(err)
 	}
 	loc := strings.ToLower(r.Header.Get("Location"))
 	if strings.Contains(loc, "blocked") || strings.Contains(loc, "unavailable") {
@@ -124,14 +124,14 @@ func checkDisneyPlus(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkBilibili(ctx context.Context, d model.Dialer) model.UnlockResult {
 	u, err := url.Parse(bilibiliPlayURL)
 	if err != nil {
-		return reqFailed("bilibili")
+		return reqFailed(err)
 	}
 	q := u.Query()
 	q.Set("session", randHex16())
 	u.RawQuery = q.Encode()
 	r, err := doGet(ctx, newClient(d, true), u.String())
 	if err != nil {
-		return reqFailed("bilibili")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed}
@@ -155,7 +155,7 @@ func checkBilibili(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkTikTok(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), tiktokAPIURL)
 	if err != nil {
-		return reqFailed("tiktok")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d(%db)", r.StatusCode, len(r.Body))}
@@ -174,7 +174,7 @@ func checkDazn(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doRequest(ctx, newClient(d, true), "POST", daznStartupURL, payload,
 		map[string]string{"Content-Type": "application/json"})
 	if err != nil {
-		return reqFailed("dazn")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d", r.StatusCode)}
@@ -203,7 +203,7 @@ func checkDazn(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkAbema(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), abemaAPIURL)
 	if err != nil {
-		return reqFailed("abema")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d", r.StatusCode)}
@@ -229,7 +229,7 @@ func checkBahamut(ctx context.Context, d model.Dialer) model.UnlockResult {
 
 	dev, err := doGet(ctx, c, bahamutDeviceURL)
 	if err != nil {
-		return reqFailed("bahamut")
+		return reqFailed(err)
 	}
 	var devResp struct {
 		DeviceID string `json:"deviceid"`
@@ -240,7 +240,7 @@ func checkBahamut(ctx context.Context, d model.Dialer) model.UnlockResult {
 
 	token, err := doGet(ctx, c, bahamutTokenURL+"&device="+devResp.DeviceID)
 	if err != nil {
-		return reqFailed("bahamut")
+		return reqFailed(err)
 	}
 	if !bytes.Contains(token.Body, []byte("animeSn")) {
 		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("token 无 animeSn (%d)", token.StatusCode)}
@@ -259,7 +259,7 @@ func checkBahamut(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkSteam(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), steamAppURL)
 	if err != nil {
-		return reqFailed("steam")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed}
@@ -274,7 +274,7 @@ func checkSteam(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkSpotify(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), spotifySignupURL)
 	if err != nil {
-		return reqFailed("spotify")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed}

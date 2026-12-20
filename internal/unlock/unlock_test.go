@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"nekospeed/internal/model"
@@ -168,6 +169,9 @@ func TestCheckClaude(t *testing.T) {
 			}
 			if tc.wantStatus != model.StatusReqFailed && got.Region != "US" {
 				t.Fatalf("region = %q, want US", got.Region)
+			}
+			if tc.wantStatus == model.StatusReqFailed && (!strings.Contains(got.Info, "connection refused") || strings.HasPrefix(got.Info, "Get ")) {
+				t.Fatalf("info = %q, want the bare network error", got.Info)
 			}
 		})
 	}

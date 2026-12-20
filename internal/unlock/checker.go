@@ -5,8 +5,11 @@ package unlock
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -40,7 +43,7 @@ func (c checkerFunc) Check(ctx context.Context, d model.Dialer) (res model.Unloc
 	// 单个 checker 不得 panic 拖垮整体。
 	defer func() {
 		if r := recover(); r != nil {
-			res = model.UnlockResult{Platform: c.platform, Status: model.StatusReqFailed}
+			res = model.UnlockResult{Platform: c.platform, Status: model.StatusReqFailed, Info: fmt.Sprintf("panic: %v", r)}
 		}
 	}()
 	res = c.fn(ctx, d)
@@ -113,6 +116,8 @@ type httpError struct{ err error }
 
 func (e *httpError) Error() string { return e.err.Error() }
 
+func (e *httpError) Unwrap() error { return e.err }
+
 // newClient 构建经 d 拨号的 http.Client；followRedirect=false 时不跟随重定向。
 func newClient(d model.Dialer, followRedirect bool) *http.Client {
 	c := model.HTTPClient(d, requestTimeout)
@@ -159,7 +164,27 @@ func doRequest(ctx context.Context, c *http.Client, method, url string, body io.
 	}, nil
 }
 
-// reqFailed 构造网络请求失败结果。
-func reqFailed(platform string) model.UnlockResult {
-	return model.UnlockResult{Platform: platform, Status: model.StatusReqFailed}
+// maxErrInfo 失败原因写入 Info 的最大字符数。
+const maxErrInfo = 120
+
+// reqFailed 构造网络请求失败结果；Info 记录简短的错误原因（写入 JSON，图上仍显示“请求失败”），
+// 便于区分超时、连接被重置、TLS 失败等情况。Platform 由 checkerFunc 统一填写。
+func reqFailed(err error) model.UnlockResult {
+	return model.UnlockResult{Status: model.StatusReqFailed, Info: errSummary(err)}
+}
+
+// errSummary 去掉 url.Error 的 "Get \"https://…\":" 前缀并截断，只保留底层原因。
+func errSummary(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	s := []rune(err.Error())
+	if len(s) > maxErrInfo {
+		return string(s[:maxErrInfo]) + "…"
+	}
+	return string(s)
 }

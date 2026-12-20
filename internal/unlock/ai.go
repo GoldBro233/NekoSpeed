@@ -45,7 +45,7 @@ func checkOpenAI(ctx context.Context, d model.Dialer) model.UnlockResult {
 	c := newClient(d, true)
 	trace, err := doGet(ctx, c, openAITraceURL)
 	if err != nil {
-		return reqFailed("openai")
+		return reqFailed(err)
 	}
 	region := traceRegion(trace.Body)
 
@@ -56,13 +56,13 @@ func checkOpenAI(ctx context.Context, d model.Dialer) model.UnlockResult {
 		"Referer":       "https://platform.openai.com/",
 	})
 	if err != nil {
-		return reqFailed("openai")
+		return reqFailed(err)
 	}
 	countryBlocked := strings.Contains(strings.ToLower(string(comp.Body)), "unsupported_country")
 
 	ios, err := doGet(ctx, c, openAIIOSURL)
 	if err != nil {
-		return reqFailed("openai")
+		return reqFailed(err)
 	}
 	vpnBlocked := strings.Contains(strings.ToLower(string(ios.Body)), "vpn")
 
@@ -81,7 +81,7 @@ func checkOpenAI(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkCopilot(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), copilotURL)
 	if err != nil {
-		return reqFailed("copilot")
+		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed}
@@ -97,7 +97,7 @@ func checkCopilot(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkGemini(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), geminiURL)
 	if err != nil {
-		return reqFailed("gemini")
+		return reqFailed(err)
 	}
 	if r.StatusCode >= 400 {
 		return model.UnlockResult{Status: model.StatusFailed}
@@ -116,7 +116,7 @@ func checkGemini(ctx context.Context, d model.Dialer) model.UnlockResult {
 func checkLlama(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), llamaAPIURL)
 	if err != nil {
-		return reqFailed("llama")
+		return reqFailed(err)
 	}
 	if r.StatusCode == 401 || r.StatusCode == 200 {
 		return model.UnlockResult{Status: model.StatusUnlock}
@@ -152,7 +152,7 @@ func checkClaude(ctx context.Context, d model.Dialer) model.UnlockResult {
 	case webErr == nil && web.StatusCode == 200:
 		return model.UnlockResult{Status: model.StatusUnlock, Region: region}
 	case webErr != nil && apiErr != nil:
-		return reqFailed("claude")
+		return reqFailed(apiErr)
 	}
 	return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "网页 " + describeHTTP(web, webErr) + " / API " + describeHTTP(api, apiErr)}
 }
@@ -183,7 +183,7 @@ func checkPerplexity(ctx context.Context, d model.Dialer) model.UnlockResult {
 		"Content-Type": "application/json",
 	})
 	if err != nil {
-		return reqFailed("perplexity")
+		return reqFailed(err)
 	}
 	region := ""
 	if trace, terr := doGet(ctx, c, perplexityTraceURL); terr == nil {
@@ -206,12 +206,13 @@ func checkPerplexity(ctx context.Context, d model.Dialer) model.UnlockResult {
 // 现改为:Sora 与 ChatGPT 共用地区体系,用 chatgpt.com cdn-cgi/trace 取地区码,
 // 对照 Sora 支持国家白名单判定(名单随 OpenAI 开放政策维护,见 Sora 官网)。
 func checkSora(ctx context.Context, d model.Dialer) model.UnlockResult {
-	region := ""
-	if trace, terr := doGet(ctx, newClient(d, true), openAITraceURL); terr == nil {
-		region = traceRegion(trace.Body)
+	trace, err := doGet(ctx, newClient(d, true), openAITraceURL)
+	if err != nil {
+		return reqFailed(err)
 	}
+	region := traceRegion(trace.Body)
 	if region == "" {
-		return reqFailed("sora")
+		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("trace 无地区码 (HTTP %d)", trace.StatusCode)}
 	}
 	if soraCountries[region] {
 		return model.UnlockResult{Status: model.StatusUnlock, Region: region}
@@ -244,7 +245,7 @@ var soraCountries = map[string]bool{
 func checkGrok(ctx context.Context, d model.Dialer) model.UnlockResult {
 	r, err := doGet(ctx, newClient(d, true), grokURL)
 	if err != nil {
-		return reqFailed("grok")
+		return reqFailed(err)
 	}
 	body := strings.ToLower(string(r.Body))
 	if strings.Contains(body, "not available in your country") || strings.Contains(body, "unsupported_country") {
