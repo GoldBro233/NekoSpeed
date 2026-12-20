@@ -20,6 +20,7 @@ var (
 	llamaAPIURL        = "https://api.llama.com/v1/models"
 	claudeURL          = "https://claude.ai/"
 	claudeTraceURL     = "https://claude.ai/cdn-cgi/trace"
+	claudeAPIURL       = "https://api.anthropic.com/v1/models"
 	perplexityAPIURL   = "https://api.perplexity.ai/chat/completions"
 	perplexityTraceURL = "https://www.perplexity.ai/cdn-cgi/trace"
 	grokURL            = "https://grok.x.ai/"
@@ -127,26 +128,50 @@ func checkLlama(ctx context.Context, d model.Dialer) model.UnlockResult {
 	return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d (%db)", r.StatusCode, len(r.Body))}
 }
 
-// checkClaude 首页被 Cloudflare 按地区拦截时 body 含 "not available"；
-// 仅凭 403 不能判断，需看 body 特征。地区取自 cdn-cgi/trace。
+// checkClaude 结合网页与 API 两路信号判断 Claude 可用性，地区取自 cdn-cgi/trace。
+//   - 网页：不支持地区的 claude.ai 会跳转到 anthropic.com/app-unavailable-in-region，
+//     跟随重定向后最终 URL 含该路径即地区限制。但 Cloudflare 对非浏览器客户端常返回
+//     403 + "cf-mitigated: challenge" 的验证页（支持地区也一样），这种响应不能当作失败。
+//   - API：api.anthropic.com 无 key 请求返回 401 表示服务可达；不支持地区返回 403。
 func checkClaude(ctx context.Context, d model.Dialer) model.UnlockResult {
 	c := newClient(d, true)
-	r, err := doGet(ctx, c, claudeURL)
-	if err != nil {
-		return reqFailed("claude")
-	}
 	region := ""
 	if trace, terr := doGet(ctx, c, claudeTraceURL); terr == nil {
 		region = traceRegion(trace.Body)
 	}
-	body := strings.ToLower(string(r.Body))
-	if strings.Contains(body, "not available in your country") {
+	web, webErr := doGet(ctx, c, claudeURL)
+	if webErr == nil && strings.Contains(web.FinalURL, "app-unavailable-in-region") {
 		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "地区限制"}
 	}
-	if r.StatusCode != 200 {
-		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: fmt.Sprintf("HTTP %d (%db)", r.StatusCode, len(r.Body))}
+	api, apiErr := doGet(ctx, c, claudeAPIURL)
+	switch {
+	case apiErr == nil && (api.StatusCode == 401 || api.StatusCode == 200):
+		return model.UnlockResult{Status: model.StatusUnlock, Region: region}
+	case apiErr == nil && api.StatusCode == 403 && !cfChallenge(api):
+		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "地区限制"}
+	case webErr == nil && web.StatusCode == 200:
+		return model.UnlockResult{Status: model.StatusUnlock, Region: region}
+	case webErr != nil && apiErr != nil:
+		return reqFailed("claude")
 	}
-	return model.UnlockResult{Status: model.StatusUnlock, Region: region}
+	return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "网页 " + describeHTTP(web, webErr) + " / API " + describeHTTP(api, apiErr)}
+}
+
+// cfChallenge 报告响应是否为 Cloudflare 的浏览器验证页（与地区无关）。
+func cfChallenge(r *httpResult) bool {
+	return r.Header.Get("Cf-Mitigated") == "challenge"
+}
+
+// describeHTTP 把一次请求的结果压缩成简短说明，用于失败原因。
+func describeHTTP(r *httpResult, err error) string {
+	switch {
+	case err != nil:
+		return "请求失败"
+	case cfChallenge(r):
+		return fmt.Sprintf("HTTP %d CF 验证", r.StatusCode)
+	default:
+		return fmt.Sprintf("HTTP %d", r.StatusCode)
+	}
 }
 
 // checkPerplexity 通过 API 端点检测：POST /chat/completions 无 key 返回 401 即服务可达。
