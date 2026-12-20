@@ -28,6 +28,8 @@ var (
 	ipAPIBaseURL = "http://ip-api.com"
 	// ipinfoURL ipinfo.io 兜底端点（出口查询失败时使用）。
 	ipinfoURL = "https://ipinfo.io/json"
+	// cfTraceURL Cloudflare trace，经代理只取落地 IP 与国家码（不限流）。
+	cfTraceURL = "https://www.cloudflare.com/cdn-cgi/trace"
 )
 
 const ipAPIFields = "status,countryCode,regionName,city,query,as,org,isp"
@@ -212,7 +214,7 @@ func (r *Resolver) LookupLocalNetwork(ctx context.Context) model.GeoInfo {
 }
 
 // ResolveNode 解析节点的入口（服务器 IP，直连解析+直连查询）与
-// 出口（经代理拿落地 IP 再补全归属）。任一侧失败时对应返回 nil。
+// 出口（经代理拿落地 IP 再直连补全归属）。任一侧失败时对应返回 nil。
 func (r *Resolver) ResolveNode(ctx context.Context, node model.Node, d model.Dialer) (inbound, outbound *model.GeoInfo) {
 	// 入口：直连解析 node.Server，优先 IPv4，再直连 Lookup。
 	if ip := resolveServerIP(ctx, node.Server); ip != "" {
@@ -222,7 +224,17 @@ func (r *Resolver) ResolveNode(ctx context.Context, node model.Node, d model.Dia
 	if d == nil {
 		return inbound, nil
 	}
-	// 出口：经代理访问 ip-api 拿落地信息；失败回退 ipinfo.io。
+	// 出口：经代理只从 Cloudflare trace 取落地 IP，归属再直连查询。机场落地 IP 被大量用户共享，
+	// 经代理访问 ip-api / ipinfo 的免费额度常已耗尽，直连查询用的是本机自己的额度。
+	if ip, loc, err := lookupTrace(ctx, d); err == nil {
+		g := r.Lookup(ctx, ip, nil)
+		if g.Country == "" {
+			g.Country = loc
+		}
+		return inbound, &g
+	}
+	// trace 不可达（如基于 Cloudflare Workers 的节点访问不了 Cloudflare 自身）时，
+	// 回退为经代理查询 ip-api，再回退 ipinfo.io。
 	if g, err := r.lookupIPAPI(ctx, "", d); err == nil {
 		return inbound, r.finishOutbound(g)
 	}
@@ -348,6 +360,36 @@ func (r *Resolver) lookupIPAPI(ctx context.Context, ip string, d model.Dialer) (
 		}
 	}
 	return g, nil
+}
+
+// lookupTrace 经代理请求 Cloudflare trace，返回落地 IP 与国家码（loc）。
+func lookupTrace(ctx context.Context, d model.Dialer) (ip, loc string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfTraceURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := httpClient(d).Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return "", "", err
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch k {
+		case "ip":
+			ip = v
+		case "loc":
+			loc = v
+		}
+	}
+	if net.ParseIP(ip) == nil {
+		return "", "", fmt.Errorf("trace 未返回有效 IP（HTTP %d）", resp.StatusCode)
+	}
+	return ip, loc, nil
 }
 
 type ipinfoResponse struct {
