@@ -143,6 +143,12 @@ func TestCheckClaude(t *testing.T) {
 			apiDown:    true,
 			wantStatus: model.StatusReqFailed,
 		},
+		{
+			name:       "CF 验证页 + API 无法连接时无法判断",
+			web:        challengeHandler,
+			apiDown:    true,
+			wantStatus: model.StatusReqFailed,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

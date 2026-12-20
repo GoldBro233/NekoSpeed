@@ -151,7 +151,8 @@ func checkClaude(ctx context.Context, d model.Dialer) model.UnlockResult {
 		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "地区限制"}
 	case webErr == nil && web.StatusCode == 200:
 		return model.UnlockResult{Status: model.StatusUnlock, Region: region}
-	case webErr != nil && apiErr != nil:
+	case apiErr != nil:
+		// API 不可达且网页没有给出结论（验证页或请求失败），无法判断。
 		return reqFailed(apiErr)
 	}
 	return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "网页 " + describeHTTP(web, webErr) + " / API " + describeHTTP(api, apiErr)}
