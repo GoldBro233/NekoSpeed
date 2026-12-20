@@ -65,6 +65,9 @@ var mediaCheckers = []Checker{
 	checkerFunc{"bahamut", checkBahamut},
 	checkerFunc{"steam", checkSteam},
 	checkerFunc{"spotify", checkSpotify},
+	checkerFunc{"tiktok", checkTikTok},
+	checkerFunc{"prime_video", checkPrimeVideo},
+	checkerFunc{"hbo_max", checkHBOMax},
 }
 
 // aiCheckers AI 平台固定顺序。

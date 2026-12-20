@@ -8,7 +8,7 @@ import (
 
 // 平台列定义（表头即小写平台名）。
 var (
-	mediaPlatforms = []string{"youtube", "netflix", "disney_plus", "bilibili", "dazn", "abema", "bahamut", "steam", "spotify"}
+	mediaPlatforms = []string{"youtube", "netflix", "disney_plus", "bilibili", "dazn", "abema", "bahamut", "steam", "spotify", "tiktok", "prime_video", "hbo_max"}
 	aiPlatforms    = []string{"openai", "copilot", "gemini", "llama", "claude", "perplexity", "sora", "grok"}
 )
 
