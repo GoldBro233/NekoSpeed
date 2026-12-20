@@ -150,6 +150,55 @@ type OutboundEntry struct {
 	NodeName     string  `json:"nodeName"`
 }
 
+// RouteHop 去程路由的一跳（同一 TTL 多次探测合并）。
+type RouteHop struct {
+	TTL      int     `json:"ttl"`
+	IP       string  `json:"ip,omitempty"`  // 空表示该跳无响应
+	RTT      float64 `json:"rtt,omitempty"` // 毫秒，取多次探测最小值
+	ASN      string  `json:"asn,omitempty"`
+	Country  string  `json:"country,omitempty"`
+	Location string  `json:"location,omitempty"` // 国家 省 市
+	Owner    string  `json:"owner,omitempty"`
+	Hostname string  `json:"hostname,omitempty"`
+}
+
+// RouteResult 本机到节点入口的去程路由追踪结果。
+type RouteResult struct {
+	Target  string     `json:"target"`
+	Reached bool       `json:"reached"`
+	Label   string     `json:"label,omitempty"` // 去程线路，如 "电信 CN2 GIA"、"国内中转（广东 移动）"
+	Exit    string     `json:"exit,omitempty"`  // 出境后首个境外网络，如 "AS3491 PCCW"
+	ASPath  []string   `json:"asPath,omitempty"`
+	Hops    []RouteHop `json:"hops,omitempty"`
+	Err     string     `json:"error,omitempty"`
+}
+
+// RuleRoute 一个域名按订阅分流规则得到的出口。
+type RuleRoute struct {
+	Host   string `json:"host"`
+	Rule   string `json:"rule"`   // 命中的规则，如 "RuleSet,yn-svc-openai"
+	Policy string `json:"policy"` // 规则指向的策略组/出站
+	Node   string `json:"node"`   // 策略组按默认首选展开后的实际节点（或 DIRECT/REJECT）
+}
+
+// RuleCheck 一个平台在订阅分流规则下的检测结果。
+type RuleCheck struct {
+	Platform string       `json:"platform"`
+	Kind     string       `json:"kind"`            // media / ai
+	Lists    []string     `json:"lists,omitempty"` // 参考的 blackmatrix7 规则集
+	Probes   []RuleRoute  `json:"probes"`          // 检测请求的各域名的出口，第一个为主检测域名
+	Unlock   UnlockResult `json:"unlock"`          // 按分流规则逐连接选节点时的检测结果
+	// Domains 规则集中参与核对的域名数，Same 为其中与主检测域名同出口的数量。
+	// 被订阅规则 REJECT 的域名（多为统计/广告）不计入 Domains，单独计数为 Rejected。
+	Domains  int         `json:"domains"`
+	Same     int         `json:"same"`
+	Rejected int         `json:"rejected,omitempty"`
+	Diverged []RuleRoute `json:"diverged,omitempty"` // 与主检测域名出口不同的规则集域名
+	// Uncovered 检测域名中不在参考规则集内的（检测本身可能没测到该服务的真实分流）。
+	Uncovered []string `json:"uncovered,omitempty"`
+	Err       string   `json:"error,omitempty"` // 规则集加载失败等
+}
+
 // NodeResult 一个节点的全部测试结果（nil/空表示该项未测试）。
 type NodeResult struct {
 	Node     Node
@@ -160,7 +209,8 @@ type NodeResult struct {
 	AI       []UnlockResult
 	Inbound  *GeoInfo
 	Outbound *GeoInfo
-	Err      string // 致命错误（节点无法拨号等），非空则其余结果可能缺失
+	Route    *RouteResult // 本机到入口的去程路由（同入口节点共享同一结果）
+	Err      string       // 致命错误（节点无法拨号等），非空则其余结果可能缺失
 }
 
 // OK 返回节点是否可用（延迟、测速、拓扑、解锁任一成功）。

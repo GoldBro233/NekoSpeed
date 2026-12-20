@@ -27,16 +27,20 @@ import (
 var configMu sync.Mutex
 
 // ConfigSession 使用订阅的出站、DNS、hosts 与 proxy provider。
-// 分流规则不加载；代理组展开为默认首选节点，仅作为前置/DNS 的节点别名。
+// 代理组展开为默认首选节点，仅作为前置/DNS 的节点别名。
+// keepRules 时额外加载分流规则（只用于 Route/RuleDialer 按规则选节点，节点测试仍直连指定节点）。
 // 直接调用内核代理，不启动订阅中的本地监听、DNS 服务端、TUN 或防火墙。
 type ConfigSession struct {
-	Nodes   []model.Node
-	proxies map[string]C.Proxy
-	close   func()
-	once    sync.Once
+	Nodes []model.Node
+	// RuleWarnings 加载分流规则时失败但不影响节点测试的规则集。
+	RuleWarnings []string
+	proxies      map[string]C.Proxy
+	rules        []C.Rule
+	close        func()
+	once         sync.Once
 }
 
-func OpenConfig(data []byte, baseDir string, nodes []model.Node, ecs string, upstream *url.URL) (*ConfigSession, error) {
+func OpenConfig(data []byte, baseDir string, nodes []model.Node, ecs string, upstream *url.URL, keepRules bool) (*ConfigSession, error) {
 	configMu.Lock()
 	oldHome := C.Path.HomeDir()
 	tempDir := ""
@@ -70,7 +74,8 @@ func OpenConfig(data []byte, baseDir string, nodes []model.Node, ecs string, ups
 		}
 	}
 	overrideDNS(&raw.DNS, upstream)
-	removeRouting(raw)
+	dnsProviders := dnsRuleProviders(raw)
+	removeRouting(raw, dnsProviders, keepRules)
 	cfg, err := config.ParseRawConfig(raw)
 	if err != nil {
 		release()
@@ -89,7 +94,7 @@ func OpenConfig(data []byte, baseDir string, nodes []model.Node, ecs string, ups
 	oldInterface, oldMark := dialer.DefaultInterface.Load(), dialer.DefaultRoutingMark.Load()
 	oldConcurrent, oldDelay := dialer.GetTcpConcurrent(), adapter.UnifiedDelay.Load()
 
-	s := &ConfigSession{Nodes: append([]model.Node(nil), nodes...), proxies: make(map[string]C.Proxy)}
+	s := &ConfigSession{Nodes: append([]model.Node(nil), nodes...), proxies: make(map[string]C.Proxy), rules: cfg.Rules}
 	for name, p := range cfg.Proxies {
 		s.proxies[name] = p
 	}
@@ -149,6 +154,10 @@ func OpenConfig(data []byte, baseDir string, nodes []model.Node, ecs string, ups
 
 	for _, p := range cfg.RuleProviders {
 		if err := p.Initial(); err != nil {
+			if keepRules && !dnsProviders[p.Name()] {
+				s.RuleWarnings = append(s.RuleWarnings, fmt.Sprintf("规则集 %q 加载失败，相关分流规则不会命中: %v", p.Name(), err))
+				continue
+			}
 			s.Close()
 			return nil, fmt.Errorf("加载规则集 %q: %w", p.Name(), err)
 		}
@@ -212,11 +221,29 @@ func (s *ConfigSession) NewDialer(node model.Node) (model.Dialer, error) {
 
 func (s *ConfigSession) Close() { s.once.Do(s.close) }
 
-// 只保留 DNS 策略显式依赖的 rule provider，不下载或应用分流规则集。
-func removeRouting(raw *config.RawConfig) {
-	raw.Rule, raw.SubRules = nil, nil
+// 不保留分流规则时只留下 DNS 策略显式依赖的 rule provider，不下载或应用分流规则集。
+// 内核始终以直连模式运行：节点测试直接调用指定节点，按规则选路由 Route 自行匹配。
+func removeRouting(raw *config.RawConfig, dnsProviders map[string]bool, keepRules bool) {
 	raw.Mode = tunnel.Direct
 	raw.Sniffer = config.RawSniffer{}
+	if !keepRules {
+		raw.Rule, raw.SubRules = nil, nil
+		for name := range raw.RuleProvider {
+			if !dnsProviders[name] {
+				delete(raw.RuleProvider, name)
+			}
+		}
+	}
+	// 用内核自身的排序、filter/use/default-selected 逻辑找出默认首选，
+	// 但不保留自动测速、故障切换或负载均衡等组策略。
+	for _, group := range raw.ProxyGroup {
+		group["type"] = "select"
+		group["interval"] = 0
+	}
+}
+
+// dnsRuleProviders 返回 DNS 策略（nameserver-policy 等）显式依赖的 rule provider。
+func dnsRuleProviders(raw *config.RawConfig) map[string]bool {
 	needed := make(map[string]bool)
 	add := func(value string) {
 		if strings.HasPrefix(strings.ToLower(value), "rule-set:") {
@@ -236,17 +263,7 @@ func removeRouting(raw *config.RawConfig) {
 	for _, value := range raw.DNS.FakeIPFilter {
 		add(value)
 	}
-	for name := range raw.RuleProvider {
-		if !needed[name] {
-			delete(raw.RuleProvider, name)
-		}
-	}
-	// 用内核自身的排序、filter/use/default-selected 逻辑找出默认首选，
-	// 但不保留自动测速、故障切换或负载均衡等组策略。
-	for _, group := range raw.ProxyGroup {
-		group["type"] = "select"
-		group["interval"] = 0
-	}
+	return needed
 }
 
 func expandGroups(proxies map[string]C.Proxy) (map[string]C.Proxy, error) {

@@ -10,13 +10,14 @@ import (
 )
 
 type document struct {
-	Version   string          `json:"version"`
-	StartTime time.Time       `json:"startTime"`
-	Elapsed   string          `json:"elapsed"`
-	Total     int             `json:"total"`
-	Succeeded int             `json:"succeeded"`
-	Nodes     []nodeDoc       `json:"nodes"`
-	Topology  *model.Topology `json:"topology,omitempty"`
+	Version   string            `json:"version"`
+	StartTime time.Time         `json:"startTime"`
+	Elapsed   string            `json:"elapsed"`
+	Total     int               `json:"total"`
+	Succeeded int               `json:"succeeded"`
+	Nodes     []nodeDoc         `json:"nodes"`
+	Topology  *model.Topology   `json:"topology,omitempty"`
+	Rules     []model.RuleCheck `json:"rules,omitempty"`
 }
 
 type nodeDoc struct {
@@ -32,16 +33,18 @@ type nodeDoc struct {
 	AI       []model.UnlockResult `json:"ai,omitempty"`
 	Inbound  *model.GeoInfo       `json:"inbound,omitempty"`
 	Outbound *model.GeoInfo       `json:"outbound,omitempty"`
+	Route    *model.RouteResult   `json:"route,omitempty"`
 }
 
 // SaveJSON 将结果写入 path（缩进 JSON）。
-func SaveJSON(results []*model.NodeResult, topo *model.Topology, version string, start time.Time, elapsed time.Duration, path string) error {
+func SaveJSON(results []*model.NodeResult, topo *model.Topology, rules []model.RuleCheck, version string, start time.Time, elapsed time.Duration, path string) error {
 	doc := document{
 		Version:   version,
 		StartTime: start,
 		Elapsed:   elapsed.String(),
 		Total:     len(results),
 		Topology:  topo,
+		Rules:     rules,
 	}
 	for _, r := range results {
 		if r.OK() {
@@ -60,6 +63,7 @@ func SaveJSON(results []*model.NodeResult, topo *model.Topology, version string,
 			AI:       r.AI,
 			Inbound:  r.Inbound,
 			Outbound: r.Outbound,
+			Route:    r.Route,
 		})
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")

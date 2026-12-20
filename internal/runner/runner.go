@@ -18,6 +18,9 @@ import (
 	"nekospeed/internal/nodepool"
 	"nekospeed/internal/render"
 	"nekospeed/internal/report"
+	"nekospeed/internal/route"
+	"nekospeed/internal/rulecheck"
+	"nekospeed/internal/rulelist"
 	"nekospeed/internal/subscription"
 	"nekospeed/internal/tester"
 	"nekospeed/internal/unlock"
@@ -32,7 +35,7 @@ var runMu sync.Mutex
 // Options 一次测速任务的全部参数。
 type Options struct {
 	Source      string // 订阅链接或本地文件路径
-	Tests       string // 测试项，逗号分隔：speed,media,ai,topo,nat 或 all
+	Tests       string // 测试项，逗号分隔：speed,media,ai,topo,nat,route,rules 或 all
 	Threads     int    // 测速线程数
 	Duration    int    // 测速时长秒
 	Concurrency int    // 同时测试的节点数
@@ -106,14 +109,35 @@ func Run(ctx context.Context, o Options, logf func(format string, args ...any)) 
 		return nil, fmt.Errorf("DNS ECS 需要包含 DNS 配置的 Clash 订阅，或通过 -dns 指定上游")
 	}
 	newDialer := nodepool.NewDialer
+	keepRules := hasTest(testSet, "rules") && doc.Config != nil
+	if hasTest(testSet, "rules") && doc.Config == nil {
+		logf("订阅不是 Clash 配置，没有分流规则，跳过分流规则检测")
+	}
+	var session *nodepool.ConfigSession
 	if doc.Config != nil || upstream != nil {
-		session, err := nodepool.OpenConfig(doc.Config, doc.BaseDir, nodes, ecs, upstream)
+		session, err = nodepool.OpenConfig(doc.Config, doc.BaseDir, nodes, ecs, upstream, keepRules)
+		if err != nil && keepRules {
+			logf("加载订阅分流规则失败，跳过分流规则检测：%v", err)
+			keepRules = false
+			session, err = nodepool.OpenConfig(doc.Config, doc.BaseDir, nodes, ecs, upstream, false)
+		}
 		if err != nil {
 			return nil, err
 		}
 		defer session.Close()
 		nodes, newDialer = session.Nodes, session.NewDialer
-		logf("已加载节点和 hosts；忽略分流规则，代理组按默认首选展开为实际节点；不覆盖入口 IP")
+		if keepRules && !session.HasRules() {
+			logf("订阅没有分流规则，跳过分流规则检测")
+			keepRules = false
+		}
+		for _, w := range session.RuleWarnings {
+			logf("%s", w)
+		}
+		if keepRules {
+			logf("已加载节点、hosts 和分流规则；节点测试直连各节点，分流规则只用于分流规则检测；代理组按默认首选展开为实际节点；不覆盖入口 IP")
+		} else {
+			logf("已加载节点和 hosts；忽略分流规则，代理组按默认首选展开为实际节点；不覆盖入口 IP")
+		}
 		if upstream != nil {
 			logf("DNS 上游已按参数覆盖；忽略订阅的 nameserver-policy、proxy-server-nameserver-policy 和 fallback")
 		} else {
@@ -156,8 +180,15 @@ func Run(ctx context.Context, o Options, logf func(format string, args ...any)) 
 	sem := make(chan struct{}, o.Concurrency)
 	var wg sync.WaitGroup
 	start := time.Now()
+	perNode := false
+	for _, t := range []string{"speed", "media", "ai", "topo", "nat", "route"} {
+		perNode = perNode || hasTest(testSet, t)
+	}
 	for i, node := range nodes {
 		results[i] = &model.NodeResult{Node: node}
+		if !perNode {
+			continue
+		}
 		wg.Add(1)
 		go func(i int, node model.Node) {
 			defer wg.Done()
@@ -176,6 +207,19 @@ func Run(ctx context.Context, o Options, logf func(format string, args ...any)) 
 		}(i, node)
 	}
 	wg.Wait()
+
+	// 去程路由在节点测试之后集中追踪：入口 IP 此时已全部解析，NextTrace API 连接只在追踪期间保持，
+	// 也避免与测速流量交错。
+	traced := hasTest(testSet, "route")
+	if traced {
+		traceRoutes(ctx, results, logf)
+	}
+
+	var ruleChecks []model.RuleCheck
+	if keepRules {
+		logf("分流规则检测：按订阅规则为各平台选节点并检测解锁，对照 blackmatrix7 规则集核对分流一致性")
+		ruleChecks = rulecheck.Run(ctx, session, rulelist.NewLoader(subscription.Get, ""))
+	}
 	elapsed := time.Since(start).Round(time.Second)
 
 	// 4. 线路分析聚合
@@ -250,7 +294,19 @@ func Run(ctx context.Context, o Options, logf func(format string, args ...any)) 
 			return nil, err
 		}
 	}
-	if err := save(func(p string) error { return report.SaveJSON(results, topo, meta.Version, start, elapsed, p) }, prefix+"_result.json", "写出 JSON"); err != nil {
+	if traced {
+		if err := save(func(p string) error { return render.SaveRouteImage(results, meta, p) }, prefix+"_route.png", "渲染去程路由图"); err != nil {
+			return nil, err
+		}
+	}
+	if ruleChecks != nil {
+		if err := save(func(p string) error { return render.SaveRulesImage(ruleChecks, meta, p) }, prefix+"_rules.png", "渲染分流规则图"); err != nil {
+			return nil, err
+		}
+	}
+	if err := save(func(p string) error {
+		return report.SaveJSON(results, topo, ruleChecks, meta.Version, start, elapsed, p)
+	}, prefix+"_result.json", "写出 JSON"); err != nil {
 		return nil, err
 	}
 
@@ -266,6 +322,38 @@ type testOpts struct {
 	pingCount int
 	resolver  *geo.Resolver
 	newDialer func(model.Node) (model.Dialer, error)
+}
+
+// traceRoutes 对每个不同的入口 IP 追踪一次去程路由，同入口节点共享结果。
+func traceRoutes(ctx context.Context, results []*model.NodeResult, logf func(string, ...any)) {
+	var targets []model.GeoInfo
+	seen := map[string]bool{}
+	for _, r := range results {
+		if r.Inbound != nil && r.Inbound.IP != "" && !seen[r.Inbound.IP] {
+			seen[r.Inbound.IP] = true
+			targets = append(targets, *r.Inbound)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	tracer := route.New(ctx, logf)
+	defer tracer.Close()
+	routes := make(map[string]*model.RouteResult, len(targets))
+	for i, in := range targets {
+		rt := tracer.Trace(ctx, in)
+		routes[in.IP] = rt
+		if rt.Err != "" && len(rt.Hops) == 0 {
+			logf("去程路由 [%d/%d] %s：%s", i+1, len(targets), in.IP, rt.Err)
+		} else {
+			logf("去程路由 [%d/%d] %s：%s", i+1, len(targets), in.IP, rt.Label)
+		}
+	}
+	for _, r := range results {
+		if r.Inbound != nil {
+			r.Route = routes[r.Inbound.IP]
+		}
+	}
 }
 
 // testNode 对单个节点执行选中的测试项，结果写入 r。
@@ -304,7 +392,7 @@ func testNode(ctx context.Context, node model.Node, r *model.NodeResult, testSet
 
 func parseTests(s string) []string {
 	if s == "all" {
-		return []string{"speed", "media", "ai", "topo", "nat"}
+		return []string{"speed", "media", "ai", "topo", "nat", "route", "rules"}
 	}
 	var out []string
 	for _, t := range strings.Split(s, ",") {

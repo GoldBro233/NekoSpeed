@@ -38,6 +38,8 @@
 - **流媒体解锁**：YouTube / Netflix / Disney+ / B站港澳台 / TikTok / DAZN / Abema / 巴哈姆特 / Steam 货币 / Spotify
 - **AI 解锁**：OpenAI / Copilot / Gemini / MetaAI / Claude / Perplexity / Sora
 - **线路分析**：入口（节点服务器 IP 归属）/ 出口（落地 IP 归属）聚合表，GeoLite2 mmdb 或在线 API
+- **去程路由**：内置 [NextTrace](https://github.com/nxtrace/NTrace-core)，从本机直连各入口 IP 做 ICMP traceroute，逐跳取 NextTrace API 的 ASN/归属，识别电信 CN2 GIA / CN2 GT / 163、联通 9929 / CUG / 169、移动 CMIN2 / CMI / CMNET 等去程线路与出境后的对端网络；入口在大陆时标为国内中转。同入口只追踪一次，需要 root 或 `CAP_NET_RAW`
+- **分流规则检测**：加载订阅自带的 `rules` / `rule-providers`，查看各平台的检测请求会被规则送到哪个策略组和节点，并按规则逐连接选节点再测一次解锁；同时下载 [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script) 中对应服务的规则集，统计其中有多少域名与检测域名同出口，并标出不在规则集内的检测域名
 - **UDP NAT 类型**：STUN（RFC 5780）检测 FullCone / Restricted / PortRestricted / Symmetric
 - **内嵌 Web UI**：`-web` 一键启动浏览器操作界面（填订阅、实时日志、查看/下载结果图），零额外文件
 - **订阅节点测速**：保留 DNS 策略、hosts、前置链和外部节点列表，忽略分流规则，代理组展开为默认节点，不改写订阅或强制替换入口 IP
@@ -70,7 +72,7 @@
 |---|---|---|
 | `-sub` | - | 订阅链接或本地文件（Clash YAML 或分享链接订阅，自动识别） |
 | `-config` | - | 本地 Clash 配置文件（等价 `-sub` 本地文件） |
-| `-tests` | `all` | 逗号分隔：`speed,media,ai,topo,nat` 或 `all` |
+| `-tests` | `all` | 逗号分隔：`speed,media,ai,topo,nat,route,rules` 或 `all` |
 | `-threads` | 8 | 测速线程数（1-32） |
 | `-duration` | 10 | 测速时长秒（1-30） |
 | `-single` | false | 单线程测速 |
@@ -99,7 +101,7 @@
 - Clash YAML（完整配置或 `proxies:` 列表，也支持仅使用 `proxy-providers:` 的配置），支持 `anytls` 等 mihomo 全部协议
 - 分享链接订阅（base64 或明文逐行）：`ss://` `ssr://` `vmess://` `vless://` `trojan://` `hysteria2://`/`hy2://` `tuic://` `snell://`（`anytls://` 分享链接暂不支持，请用 Clash YAML 形式）
 
-Clash 订阅文件保持原样，不重新生成 YAML，也不回写源文件。在内存中忽略 `rules`、`sub-rules` 和仅用于分流的 `rule-providers`。未指定 `-dns` 时，节点服务器仍按订阅的 `nameserver-policy`、`proxy-server-nameserver-policy` 等策略解析；DNS 策略显式依赖的规则集会单独保留，不参与流量分流。不强制查询工具写死的公共 DNS，也不把解析结果注入 hosts。
+Clash 订阅文件保持原样，不重新生成 YAML，也不回写源文件。未选 `rules` 测试时，在内存中忽略 `rules`、`sub-rules` 和仅用于分流的 `rule-providers`；选了 `rules` 时会加载它们，但只用于分流规则检测，节点测试仍直接调用各节点。分流规则或其 GEOIP/GEOSITE 数据加载失败时跳过分流规则检测，不影响其他测试。未指定 `-dns` 时，节点服务器仍按订阅的 `nameserver-policy`、`proxy-server-nameserver-policy` 等策略解析；DNS 策略显式依赖的规则集会单独保留，不参与流量分流。不强制查询工具写死的公共 DNS，也不把解析结果注入 hosts。
 
 代理组仅在加载时用于展开默认首选节点：优先 `default-selected`，否则取组中的首个节点，嵌套组递归展开。节点的 `dialer-proxy` 或 DNS 对组的引用会指向展开后的固定节点，不运行组的自动选择、故障切换或负载均衡策略。`-filter` 只筛选测速目标，前置节点仍保留；不继承其他客户端的当前选择。
 
@@ -146,7 +148,9 @@ Web UI 中可直接选择“DNS ECS 省份”和“运营商”，也可填写�
 | `*_ai.png` | AI 可用性检测图 |
 | `*_full.png` | 综合图（测速 + 解锁合并宽图，选 speed 且选 media/ai 时生成） |
 | `*_topology.png` | 线路分析图（入口/出口表，选 topo 时生成） |
-| `*_result.json` | 全部原始数据（延迟序列、每秒速度、解锁状态、GeoIP、NAT） |
+| `*_route.png` | 去程路由图（每个入口一行：线路类型、出境后网络、途经 AS、跳数，选 route 时生成；不显示入口 IP，逐跳数据见 JSON） |
+| `*_rules.png` | 分流规则检测图（每个平台一行：命中规则、策略组、实际节点、按分流解锁、同出口域名，选 rules 且订阅含分流规则时生成） |
+| `*_result.json` | 全部原始数据（延迟序列、每秒速度、解锁状态、GeoIP、NAT、去程路由逐跳 `route`、分流规则检测 `rules`） |
 
 HTTP RTT：每次采样先以 HEAD 预热 HTTP 连接，再计第二次请求到首字节的耗时；未能复用连接时记为失败。HTTPS 延迟：每次新建 TLS 连接，从请求开始计到响应首字节，验证证书并要求 TLS 1.3。HTTP 与 HTTPS 独立记录样本及失败率，JSON 字段分别为 `httpRTT` / `avgHttpRTT` / `httpPacketLoss` 和 `httpsPing` / `avgHTTPS` / `packetLoss`。
 
@@ -264,6 +268,9 @@ internal/
   tester          延迟（httptrace）/ 下载测速 / STUN NAT
   unlock          流媒体与 AI 平台解锁检测
   geo             GeoIP（mmdb / 在线 API）与出入口聚合
+  route           NextTrace 去程路由追踪与线路识别
+  rulelist        blackmatrix7 分流规则集下载、缓存与域名匹配
+  rulecheck       按订阅分流规则检测各平台出口与解锁
   render          PNG 表格图渲染（x/image 手绘，无外部绘图依赖）
   report          JSON 输出
   model           共享数据结构
@@ -280,6 +287,17 @@ internal/
 - 版本：`github.com/metacubex/mihomo v1.19.29`
 - 用途：`internal/nodepool` 通过 `adapter.ParseProxy` 解析节点配置并作拨号层，支持 mihomo 全部代理协议（anytls 等）
 - 合规：mihomo 以 GPL-3.0 授权，本项目静态链接并整体以 GPL-3.0 开源，即满足 GPL-3.0 的分发义务。分发二进制（CLI / WebUI / Android APK）时请一并提供本仓库源码。
+
+### NextTrace（GPL-3.0）
+
+- 依赖：`github.com/nxtrace/NTrace-core`
+- 用途：`internal/route` 调用其 traceroute 引擎与 NextTrace API GeoIP 数据源做去程路由追踪
+- 合规：与 mihomo 相同，GPL-3.0 静态链接，随本项目整体以 GPL-3.0 开源；逐跳归属数据来自 NextTrace API（api.nxtrace.org），请遵守其使用条款。支持 NextTrace 的 `NEXTTRACE_*` 环境变量（如 `NEXTTRACE_TOKEN`、`NEXTTRACE_POWPROVIDER=sakura`）
+
+### blackmatrix7/ios_rule_script（GPL-2.0）
+
+- 用途：分流规则检测时运行时下载 `rule/Clash/<服务>/<服务>.yaml`（jsDelivr 优先，raw.githubusercontent.com 兜底），缓存在用户缓存目录 `nekospeed/rules`，7 天后刷新
+- 合规：规则数据不随程序分发，也不嵌入二进制
 
 ### 中文字体（SIL OFL 1.1）
 

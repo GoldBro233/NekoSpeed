@@ -18,7 +18,7 @@ func main() {
 	var (
 		source      = flag.String("sub", "", "订阅链接或本地文件路径（Clash YAML 或分享链接订阅）")
 		config      = flag.String("config", "", "本地 Clash 配置文件路径（等价于 -sub 的本地文件）")
-		tests       = flag.String("tests", "all", "测试项，逗号分隔：speed,media,ai,topo,nat 或 all")
+		tests       = flag.String("tests", "all", "测试项，逗号分隔：speed,media,ai,topo,nat,route,rules 或 all（route 需 root/CAP_NET_RAW）")
 		threads     = flag.Int("threads", 8, "测速线程数（1-32）")
 		duration    = flag.Int("duration", 10, "测速时长秒（1-30）")
 		single      = flag.Bool("single", false, "单线程测速（等价于 -threads 1）")
