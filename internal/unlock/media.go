@@ -22,8 +22,7 @@ var (
 	netflixOriginalID    = "https://www.netflix.com/title/80057281" // 自制剧（怪奇物语），有网飞即可看
 	disneyPlusURL        = "https://www.disneyplus.com/"
 	bilibiliPlayURL      = "https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi" // 港澳台限定剧集（2026-07 验证：CN/US 返回 -10403）；旧剧集 ep_id=307247 已被纳入大陆片库会误判
-	tiktokURL            = "https://www.tiktok.com/"
-	tiktokAPIURL         = "https://www.tiktok.com/node/share/video/7049860927877885189"
+	tiktokURL            = "https://www.tiktok.com/explore"
 	daznStartupURL       = "https://startup.core.indazn.com/misl/v5/Startup"
 	abemaAPIURL          = "https://api.abema.io/v1/ip/check?device=android"
 	bahamutDeviceURL     = "https://ani.gamer.com.tw/ajax/getdeviceid.php"
@@ -34,10 +33,21 @@ var (
 )
 
 var (
+	// Prime Video 根路径对美日返回 >1MiB 页面且 currentTerritory 在截断之后，此页各区均 ~250KB 且带该字段。
+	primeVideoURL = "https://www.primevideo.com/offers/nonprimehomepage"
+	// max.com 已 301 到 hbomax.com；Set-Cookie 带 countryCode，页面内嵌 supportedCountries。
+	hboMaxURL = "https://www.hbomax.com/"
+)
+
+var (
 	youtubeGLRe  = regexp.MustCompile(`"gl"\s*:\s*"([A-Z]{2})"`)
 	youtubeURLRe = regexp.MustCompile(`[?&]gl=([A-Z]{2})`)
 	netflixLocRe = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Z]{2})"`)
-	tiktokRegRe  = regexp.MustCompile(`"region"\s*:\s*"([a-zA-Z]{2})"`)
+	// 只认 webapp.app-context 里的用户地区；同页还有 "region":"sg-tiktok"/"ALISG" 这类机房标识，不能取。
+	tiktokRegRe  = regexp.MustCompile(`"webapp\.app-context"\s*:\s*\{[^{}]{0,200}?"region"\s*:\s*"([A-Za-z]{2})"`)
+	primeTerrRe  = regexp.MustCompile(`"currentTerritory"\s*:\s*"([A-Z]{2})"`)
+	hboCookieRe  = regexp.MustCompile(`(?:^|[;\s])countryCode=([A-Z]{2})`)
+	hboCountryRe = regexp.MustCompile(`"countryCode"\s*:\s*"([a-z]{2})"`)
 	steamCurrRe  = regexp.MustCompile(`itemprop="priceCurrency"\s+content="([A-Z]{3})"`)
 	bahamutGeoRe = regexp.MustCompile(`data-geo="([^"]+)"`)
 )
@@ -149,22 +159,90 @@ func checkBilibili(ctx context.Context, d model.Dialer) model.UnlockResult {
 	return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("code:%d %s", resp.Code, resp.Message)}
 }
 
-// checkTikTok 尝试获取 TikTok 视频分享页以提取 region 字段。
-// 首页对 Go HTTPS 客户端返回极小 JS 引导页（cookiejar 也无效），
-// 因此转用公开视频分享页，其 HTML 内嵌 JSON 含 region 信息。
+// checkTikTok 请求 /explore 页面，取内嵌 JSON webapp.app-context 的 region（TikTok 判定的用户地区）。
+// 首页对非美区只返回 1.4KB 的 Slardar WAF JS 引导页，无地区信息；/explore 在 HK/TW/JP/SG/US 均返回完整页面。
+// 取不到 region（引导页、被跳转到 notfound、被墙等）即视为不可用。
+// 注意 region 是 TikTok 自己的 IP 归属判断，可能与真实出口国不同（实测港区家宽被判为 JP）。
 func checkTikTok(ctx context.Context, d model.Dialer) model.UnlockResult {
-	r, err := doGet(ctx, newClient(d, true), tiktokAPIURL)
+	r, err := doRequest(ctx, newClient(d, true), "GET", tiktokURL, nil, map[string]string{"Accept-Language": "en"})
 	if err != nil {
 		return reqFailed(err)
 	}
 	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d(%db)", r.StatusCode, len(r.Body))}
 	}
-	body := string(r.Body)
-	if m := tiktokRegRe.FindStringSubmatch(body); m != nil {
-		return model.UnlockResult{Status: model.StatusUnlock, Region: strings.ToUpper(m[1])}
+	if m := tiktokRegRe.FindSubmatch(r.Body); m != nil {
+		return model.UnlockResult{Status: model.StatusUnlock, Region: strings.ToUpper(string(m[1]))}
 	}
-	return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("视频页无 region(%db)", len(r.Body))}
+	return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("页面无 region(%db)", len(r.Body))}
+}
+
+// checkPrimeVideo 请求 Prime Video 非会员首页：
+//   - 服务受限地区（实测中国大陆）会被跳转到 /servicerestricted（或 /region/eu/servicerestricted），页面 pageType 为 ATVServiceRestricted；
+//   - 可用地区停留在原 URL，页面内嵌 "currentTerritory":"XX" 即 Amazon 判定的地区。
+func checkPrimeVideo(ctx context.Context, d model.Dialer) model.UnlockResult {
+	r, err := doGet(ctx, newClient(d, true), primeVideoURL)
+	if err != nil {
+		return reqFailed(err)
+	}
+	region := ""
+	if m := primeTerrRe.FindSubmatch(r.Body); m != nil {
+		region = string(m[1])
+	}
+	if strings.Contains(r.FinalURL, "servicerestricted") || bytes.Contains(r.Body, []byte("ATVServiceRestricted")) {
+		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "服务区域受限"}
+	}
+	if region == "" {
+		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("页面无 currentTerritory (HTTP %d)", r.StatusCode)}
+	}
+	return model.UnlockResult{Status: model.StatusUnlock, Region: region}
+}
+
+// checkHBOMax 首页响应 Set-Cookie: countryCode=XX 给出站点判定的地区，页面内嵌 "supportedCountries"
+// 为当前开通地区列表（小写 ISO 码）；地区在列表内即解锁。
+func checkHBOMax(ctx context.Context, d model.Dialer) model.UnlockResult {
+	r, err := doGet(ctx, newClient(d, true), hboMaxURL)
+	if err != nil {
+		return reqFailed(err)
+	}
+	if r.StatusCode != 200 {
+		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d", r.StatusCode)}
+	}
+	region := ""
+	for _, c := range r.Header.Values("Set-Cookie") {
+		if m := hboCookieRe.FindStringSubmatch(c); m != nil {
+			region = m[1]
+			break
+		}
+	}
+	if region == "" {
+		return model.UnlockResult{Status: model.StatusFailed, Info: "响应无 countryCode"}
+	}
+	list, ok := hboSupportedList(r.Body)
+	if !ok {
+		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "页面无 supportedCountries"}
+	}
+	for _, m := range hboCountryRe.FindAllSubmatch(list, -1) {
+		if strings.EqualFold(string(m[1]), region) {
+			return model.UnlockResult{Status: model.StatusUnlock, Region: region}
+		}
+	}
+	return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "地区未开通"}
+}
+
+// hboSupportedList 截取页面中 "supportedCountries":[ ... ] 数组文本。
+func hboSupportedList(body []byte) ([]byte, bool) {
+	const key = `"supportedCountries":[`
+	i := bytes.Index(body, []byte(key))
+	if i < 0 {
+		return nil, false
+	}
+	rest := body[i+len(key):]
+	j := bytes.IndexByte(rest, ']')
+	if j < 0 {
+		return nil, false
+	}
+	return rest[:j], true
 }
 
 // checkDazn 解析启动接口的 Region 对象：isAllowed 为是否可用，
