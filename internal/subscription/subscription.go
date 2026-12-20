@@ -132,7 +132,7 @@ func fetch(targetURL string) ([]byte, http.Header, error) {
 	)
 	for attempt := 0; attempt < fetchRetry; attempt++ {
 		forceHTTP11 := attempt > 0
-		data, header, lastErr = fetchOnce(targetURL, forceHTTP11)
+		data, header, lastErr = fetchOnce(context.Background(), targetURL, forceHTTP11)
 		if lastErr == nil {
 			return data, header, nil
 		}
@@ -143,7 +143,13 @@ func fetch(targetURL string) ([]byte, http.Header, error) {
 	return nil, nil, lastErr
 }
 
-func fetchOnce(targetURL string, forceHTTP11 bool) ([]byte, http.Header, error) {
+// Get 单次下载任意 URL，沿用订阅拉取的代理设置与超时；供规则集等辅助数据使用。
+func Get(ctx context.Context, targetURL string) ([]byte, error) {
+	data, _, err := fetchOnce(ctx, targetURL, false)
+	return data, err
+}
+
+func fetchOnce(ctx context.Context, targetURL string, forceHTTP11 bool) ([]byte, http.Header, error) {
 	proxyMu.RLock()
 	proxy := proxyFn
 	proxyMu.RUnlock()
@@ -162,7 +168,7 @@ func fetchOnce(targetURL string, forceHTTP11 bool) ([]byte, http.Header, error) 
 		Timeout:   httpTimeout,
 		Transport: transport,
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, targetURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -179,7 +185,7 @@ func fetchOnce(targetURL string, forceHTTP11 bool) ([]byte, http.Header, error) 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("订阅请求返回 %s", resp.Status)
+		return nil, nil, fmt.Errorf("请求返回 %s", resp.Status)
 	}
 	// 请求头手动声明了 Accept-Encoding: gzip, deflate，net/http 不会自动解压，需按 Content-Encoding 自行解压。
 	reader := io.Reader(resp.Body)
