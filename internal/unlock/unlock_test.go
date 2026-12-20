@@ -309,3 +309,131 @@ func TestCheckHBOMax(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckGemini(t *testing.T) {
+	page := func(a3 string) string {
+		return `[1,"AA2Y","",2,1,200,"` + a3 + `",null,null,"269"]`
+	}
+	tests := []struct {
+		name       string
+		h          http.HandlerFunc
+		wantStatus model.UnlockStatus
+		wantRegion string
+		wantInfo   string
+	}{
+		{"台湾", body(page("TWN")), model.StatusUnlock, "TW", ""},
+		{"香港仅网页版", body(page("HKG")), model.StatusUnlock, "HK", "API"},
+		{"俄罗斯不在名单", body(page("RUS")), model.StatusFailed, "RU", "不支持"},
+		{"大陆仅 Workspace", body(page("CHN")), model.StatusFailed, "CN", "Workspace"},
+		{"页面无地区标记", body(`<html>Gemini</html>`), model.StatusFailed, "", "无地区标记"},
+		{"429 验证页视为无法判断", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`Our systems have detected unusual traffic`))
+		}, model.StatusReqFailed, "", "429"},
+		{"302 到 /sorry/ 且 continue 指回原页面（不能循环跳转）", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/sorry/") {
+				http.Redirect(w, r, "/app", http.StatusFound)
+				return
+			}
+			http.Redirect(w, r, "/sorry/index?continue=/app", http.StatusFound)
+		}, model.StatusReqFailed, "", "验证页"},
+		{"HTTP 500", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, model.StatusFailed, "", "500"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			override(t, &geminiURL, serve(t, tc.h))
+			got := checkGemini(context.Background(), directDialer)
+			if got.Status != tc.wantStatus || got.Region != tc.wantRegion || !strings.Contains(got.Info, tc.wantInfo) {
+				t.Fatalf("got %q/%q (%s), want %q/%q (%s)", got.Status, got.Region, got.Info, tc.wantStatus, tc.wantRegion, tc.wantInfo)
+			}
+		})
+	}
+	t.Run("网络错误", func(t *testing.T) {
+		override(t, &geminiURL, closedURL(t))
+		if got := checkGemini(context.Background(), directDialer); got.Status != model.StatusReqFailed {
+			t.Fatalf("status = %q, want reqfailed", got.Status)
+		}
+	})
+}
+
+func TestAlpha3Table(t *testing.T) {
+	m := alpha3ToAlpha2()
+	for a3, a2 := range map[string]string{"HKG": "HK", "TWN": "TW", "JPN": "JP", "USA": "US", "SGP": "SG", "CHN": "CN", "RUS": "RU"} {
+		if m[a3] != a2 {
+			t.Errorf("%s → %q, want %q", a3, m[a3], a2)
+		}
+	}
+	if len(m) < 249 {
+		t.Errorf("table has %d entries, want ≥249 ISO 3166-1 codes", len(m))
+	}
+}
+
+func TestCheckSora(t *testing.T) {
+	tests := []struct {
+		name       string
+		h          http.HandlerFunc
+		wantStatus model.UnlockStatus
+		wantRegion string
+	}{
+		{"日本在白名单", traceHandler("JP"), model.StatusUnlock, "JP"},
+		{"香港不在白名单", traceHandler("HK"), model.StatusFailed, "HK"},
+		{"trace 无地区码", body("fl=1\nh=sora.chatgpt.com\n"), model.StatusFailed, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			override(t, &soraTraceURL, serve(t, tc.h))
+			got := checkSora(context.Background(), directDialer)
+			if got.Status != tc.wantStatus || got.Region != tc.wantRegion {
+				t.Fatalf("got %q/%q (%s), want %q/%q", got.Status, got.Region, got.Info, tc.wantStatus, tc.wantRegion)
+			}
+		})
+	}
+	t.Run("网络错误", func(t *testing.T) {
+		override(t, &soraTraceURL, closedURL(t))
+		if got := checkSora(context.Background(), directDialer); got.Status != model.StatusReqFailed {
+			t.Fatalf("status = %q, want reqfailed", got.Status)
+		}
+	})
+}
+
+func TestCheckGrok(t *testing.T) {
+	status := func(code int, b string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(b))
+		}
+	}
+	tests := []struct {
+		name       string
+		api        http.HandlerFunc
+		traceDown  bool
+		wantStatus model.UnlockStatus
+		wantRegion string
+	}{
+		{"API 401 即可达并带地区", status(401, `{"code":"unauthenticated:no-credentials"}`), false, model.StatusUnlock, "JP"},
+		{"trace 不可用仍可判定", status(401, ``), true, model.StatusUnlock, ""},
+		{"API 403 视为失败", status(403, `forbidden`), false, model.StatusFailed, "JP"},
+		{"API 404 视为失败", status(404, ``), false, model.StatusFailed, "JP"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			override(t, &grokAPIURL, serve(t, tc.api))
+			if tc.traceDown {
+				override(t, &grokTraceURL, closedURL(t))
+			} else {
+				override(t, &grokTraceURL, serve(t, traceHandler("JP")))
+			}
+			got := checkGrok(context.Background(), directDialer)
+			if got.Status != tc.wantStatus || got.Region != tc.wantRegion {
+				t.Fatalf("got %q/%q (%s), want %q/%q", got.Status, got.Region, got.Info, tc.wantStatus, tc.wantRegion)
+			}
+		})
+	}
+	t.Run("API 无法连接", func(t *testing.T) {
+		override(t, &grokAPIURL, closedURL(t))
+		override(t, &grokTraceURL, serve(t, traceHandler("JP")))
+		if got := checkGrok(context.Background(), directDialer); got.Status != model.StatusReqFailed {
+			t.Fatalf("status = %q, want reqfailed", got.Status)
+		}
+	})
+}
