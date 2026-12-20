@@ -111,6 +111,19 @@ func TestClassify(t *testing.T) {
 			wantPath:  []string{"AS4134", "AS56041"},
 		},
 		{
+			// 苏州电信 IPv6：省网 240e:1a → 骨干 240e:0:a → CN2 2400:9380 → NTT（实测）
+			name: "IPv6 163 骨干接 CN2 为 CN2 GT",
+			hops: []model.RouteHop{
+				hop("240e:1a:50:f23f::2", "AS140292", "中国", "中国 江苏省 苏州市", "电信"),
+				hop("240e::1:21:61:6b42", "AS4134", "中国", "中国 上海市", "电信"),
+				hop("2400:9380:8141::23", "", "中国", "中国 香港", "电信"),
+				hop("2001:218:0:2000::9e", "AS2914", "日本", "日本 东京都 东京", "gin.ntt.net"),
+			},
+			wantLabel: "电信 CN2 GT",
+			wantExit:  "AS2914 gin.ntt.net",
+			wantPath:  []string{"AS140292", "AS4134", "AS4809", "AS2914"},
+		},
+		{
 			name:      "全部无响应",
 			hops:      []model.RouteHop{{}, {}},
 			wantLabel: "未识别",

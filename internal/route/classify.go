@@ -34,19 +34,22 @@ const (
 
 // 各骨干的典型 IP 段：202.97 为 163 骨干，59.43 为 CN2，219.158 为 169 骨干，
 // 218.105/210.51 为 9929，221.183/221.176 为 CMNET 骨干，223.118–223.121 为 CMI。
-var prefixAS = []struct{ prefix, asn string }{
-	{"202.97.", asChinaNet},
-	{"59.43.", asCN2},
-	{"219.158.", asUnicom169},
-	{"218.105.", asUnicom9929},
-	{"210.51.", asUnicom9929},
-	{"221.183.", asCMNET},
-	{"221.176.", asCMNET},
-	{"223.118.", asCMI},
-	{"223.119.", asCMI},
-	{"223.120.", asCMI},
-	{"223.121.", asCMI},
-	{"2400:9380:", asCN2},
+// IPv6：240e::/32 为电信 163 骨干（省网在 240e:1xx 等段），2400:9380::/32 为 CN2。
+var prefixAS = []struct {
+	prefix netip.Prefix
+	asn    string
+}{
+	{netip.MustParsePrefix("202.97.0.0/16"), asChinaNet},
+	{netip.MustParsePrefix("59.43.0.0/16"), asCN2},
+	{netip.MustParsePrefix("219.158.0.0/16"), asUnicom169},
+	{netip.MustParsePrefix("218.105.0.0/16"), asUnicom9929},
+	{netip.MustParsePrefix("210.51.0.0/16"), asUnicom9929},
+	{netip.MustParsePrefix("221.183.0.0/16"), asCMNET},
+	{netip.MustParsePrefix("221.176.0.0/16"), asCMNET},
+	{netip.MustParsePrefix("223.118.0.0/15"), asCMI},
+	{netip.MustParsePrefix("223.120.0.0/15"), asCMI},
+	{netip.MustParsePrefix("240e::/32"), asChinaNet},
+	{netip.MustParsePrefix("2400:9380::/32"), asCN2},
 }
 
 // backboneAS 报告一跳在识别用途上属于哪个骨干。独立 AS 的骨干（CN2、9929、CMI 等）以 ASN 为准；
@@ -57,8 +60,12 @@ func backboneAS(h model.RouteHop) string {
 	case asCN2, asUnicom9929, asUnicomCUG, asCMNET, asCMI, asCMIN2, asCERNET:
 		return h.ASN
 	}
+	ip, err := netip.ParseAddr(h.IP)
+	if err != nil {
+		return ""
+	}
 	for _, p := range prefixAS {
-		if strings.HasPrefix(h.IP, p.prefix) && (h.ASN == "" || h.ASN == p.asn) {
+		if p.prefix.Contains(ip) && (h.ASN == "" || h.ASN == p.asn) {
 			return p.asn
 		}
 	}
