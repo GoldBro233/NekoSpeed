@@ -20,14 +20,17 @@ var probeURLs = map[string][]*string{
 	"bahamut":     {&bahamutTokenURL, &bahamutDeviceURL, &bahamutHomeURL},
 	"steam":       {&steamAppURL},
 	"spotify":     {&spotifySignupURL},
+	"tiktok":      {&tiktokURL},
+	"prime_video": {&primeVideoURL},
+	"hbo_max":     {&hboMaxURL},
 	"openai":      {&openAIComplianceURL, &openAITraceURL, &openAIIOSURL},
 	"copilot":     {&copilotURL},
 	"gemini":      {&geminiURL},
 	"llama":       {&llamaAPIURL},
 	"claude":      {&claudeURL, &claudeTraceURL, &claudeAPIURL},
 	"perplexity":  {&perplexityAPIURL, &perplexityTraceURL},
-	"sora":        {&openAITraceURL},
-	"grok":        {&grokURL},
+	"sora":        {&soraTraceURL},
+	"grok":        {&grokAPIURL, &grokTraceURL},
 }
 
 // ProbeHosts 返回平台检测请求的主机名（去重，主检测域名在前）。

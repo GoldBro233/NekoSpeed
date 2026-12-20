@@ -35,8 +35,8 @@
 
 - **测速**：多/单线程下载测速（每秒速度序列、平均、峰值，统一显示 Mbps）、HTTP 复用 RTT、HTTPS 首次请求延迟（httptrace 精确计时，TLS1.3）
 - **本地网络标注**：自动探测本机公网 IP 的运营商/城市，并在测速图/综合图标题显示（如 `上海电信@1Gbps`），可手动指定带宽
-- **流媒体解锁**：YouTube / Netflix / Disney+ / B站港澳台 / TikTok / DAZN / Abema / 巴哈姆特 / Steam 货币 / Spotify
-- **AI 解锁**：OpenAI / Copilot / Gemini / MetaAI / Claude / Perplexity / Sora
+- **流媒体解锁**：YouTube / Netflix / Disney+ / B站港澳台 / DAZN / Abema / 巴哈姆特 / Steam 货币 / Spotify / TikTok / Prime Video / HBO Max
+- **AI 解锁**：OpenAI / Copilot / Gemini / MetaAI / Claude / Perplexity / Sora / Grok（Grok 仅表示 api.x.ai 可达，xAI 未公布地区名单）
 - **线路分析**：入口（节点服务器 IP 归属）/ 出口（落地 IP 归属）聚合表，GeoLite2 mmdb 或在线 API
 - **去程路由**：内置 [NextTrace](https://github.com/nxtrace/NTrace-core)，从本机直连各入口 IP 做 ICMP traceroute，逐跳取 NextTrace API 的 ASN/归属，识别电信 CN2 GIA / CN2 GT / 163、联通 9929 / CUG / 169、移动 CMIN2 / CMI / CMNET 等去程线路与出境后的对端网络；入口在大陆时标为国内中转。同入口只追踪一次，需要 root 或 `CAP_NET_RAW`
 - **分流规则检测**：加载订阅自带的 `rules` / `rule-providers`，查看各平台的检测请求会被规则送到哪个策略组和节点，并按规则逐连接选节点再测一次解锁；同时下载 [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script) 中对应服务的规则集，统计其中有多少域名与检测域名同出口，并标出不在规则集内的检测域名
