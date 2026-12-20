@@ -45,6 +45,32 @@ func challengeHandler(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("<title>Just a moment...</title>"))
 }
 
+func TestCheckAbema(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantStatus model.UnlockStatus
+		wantRegion string
+	}{
+		{"日本 IP 解锁", `{"isoCountryCode":"JP","timeZone":"Asia/Tokyo"}`, model.StatusUnlock, "JP"},
+		{"美国 IP 不解锁", `{"isoCountryCode":"US","timeZone":"America/Los_Angeles"}`, model.StatusFailed, "US"},
+		{"缺少地区码", `{}`, model.StatusFailed, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			override(t, &abemaAPIURL, srv.URL)
+			got := checkAbema(context.Background(), directDialer)
+			if got.Status != tc.wantStatus || got.Region != tc.wantRegion {
+				t.Fatalf("got %q/%q, want %q/%q", got.Status, got.Region, tc.wantStatus, tc.wantRegion)
+			}
+		})
+	}
+}
+
 func TestCheckClaude(t *testing.T) {
 	tests := []struct {
 		name       string

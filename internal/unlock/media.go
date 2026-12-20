@@ -25,7 +25,6 @@ var (
 	tiktokURL            = "https://www.tiktok.com/"
 	tiktokAPIURL         = "https://www.tiktok.com/node/share/video/7049860927877885189"
 	daznStartupURL       = "https://startup.core.indazn.com/misl/v5/Startup"
-	abemaCheckURL        = "https://abema.tv/"
 	abemaAPIURL          = "https://api.abema.io/v1/ip/check?device=android"
 	bahamutDeviceURL     = "https://ani.gamer.com.tw/ajax/getdeviceid.php"
 	bahamutTokenURL      = "https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=37783"
@@ -190,21 +189,27 @@ func checkDazn(ctx context.Context, d model.Dialer) model.UnlockResult {
 	return model.UnlockResult{Status: model.StatusUnlock}
 }
 
-// checkAbema 通过主站检测；仅日本解锁。
-// 主站返回 200 表示可访问，403/503 表示地区限制。
+// checkAbema 通过 IP 检查接口取 isoCountryCode；仅日本解锁。
+// 注意主站 abema.tv 在任何地区都返回 200（限制发生在播放时），不能作为依据。
 func checkAbema(ctx context.Context, d model.Dialer) model.UnlockResult {
-	r, err := doGet(ctx, newClient(d, true), abemaCheckURL)
+	r, err := doGet(ctx, newClient(d, true), abemaAPIURL)
 	if err != nil {
 		return reqFailed("abema")
 	}
-	if r.StatusCode == 200 {
-		return model.UnlockResult{Status: model.StatusUnlock, Region: "JP"}
-	}
-	body := strings.ToLower(string(r.Body))
-	if strings.Contains(body, "blocked") || strings.Contains(body, "not available") || r.StatusCode == 403 || r.StatusCode == 503 {
+	if r.StatusCode != 200 {
 		return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d", r.StatusCode)}
 	}
-	return model.UnlockResult{Status: model.StatusFailed, Info: fmt.Sprintf("HTTP %d", r.StatusCode)}
+	var resp struct {
+		ISOCountryCode string `json:"isoCountryCode"`
+	}
+	if err := json.Unmarshal(r.Body, &resp); err != nil || resp.ISOCountryCode == "" {
+		return model.UnlockResult{Status: model.StatusFailed, Info: "响应无地区码"}
+	}
+	region := strings.ToUpper(resp.ISOCountryCode)
+	if region != "JP" {
+		return model.UnlockResult{Status: model.StatusFailed, Region: region, Info: "仅限日本"}
+	}
+	return model.UnlockResult{Status: model.StatusUnlock, Region: region}
 }
 
 // checkBahamut 动画疯需先取 deviceid（带 cookie）再请求 token 接口，返回 animeSn 即解锁。
